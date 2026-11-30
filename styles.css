@@ -6,6 +6,7 @@
 .tst-category-panel[hidden] { display: none; }
 .tst-category-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 28px; }
 .tst-category-name { min-width: 90px; font-size: var(--font-ui-smaller); }
+.tst-category-toggle { width: 18px; height: 18px; margin: 0; accent-color: var(--interactive-accent); cursor: pointer; }
 .tst-category-presets { display: flex; align-items: center; gap: 5px; }
 .tst-color-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid var(--background-modifier-border); border-radius: 50%; }
 .tst-color-swatch.is-selected { outline: 2px solid var(--text-normal); outline-offset: 2px; }

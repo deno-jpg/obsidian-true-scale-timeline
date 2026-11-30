@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
   "description": "Explore note-linked events on a continuous, true-scale timeline.",
-  "author": "Local development",
+  "author": "deno-jpg",
   "isDesktopOnly": false
 }

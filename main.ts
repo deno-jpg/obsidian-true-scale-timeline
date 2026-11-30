@@ -8,14 +8,14 @@ const CATEGORY_PRESETS = [
   { name: 'Green', color: '#54a878' },
   { name: 'Blue', color: '#4e8ed9' },
 ];
-type TimelinePluginSettings = { categoryColors: Record<string, Record<string, string>>; savedViews: SavedTimelineView[]; activeTimeline: string };
+type TimelinePluginSettings = { categoryColors: Record<string, Record<string, string>>; hiddenCategories: Record<string, string[]>; savedViews: SavedTimelineView[]; activeTimeline: string };
 type SavedTimelineView = { id: string; name: string; start: number; end: number; timelineGroup?: string; pinnedFiles?: string[] };
 type TimelineEvent = { file: TFile; year: number; endYear: number; title: string; pinned: boolean; description: string; imageUrl: string; category: string; groups: string[] };
 type TimelinePosition = { event: TimelineEvent; x: number };
 type Point = { event: TimelineEvent; x: number; members: TimelineEvent[] };
 
 export default class TrueScaleTimelinePlugin extends Plugin {
-  settings: TimelinePluginSettings = { categoryColors: {}, savedViews: [], activeTimeline: 'Main' };
+  settings: TimelinePluginSettings = { categoryColors: {}, hiddenCategories: {}, savedViews: [], activeTimeline: 'Main' };
   async onload() {
     const saved = (await this.loadData() ?? {}) as Partial<TimelinePluginSettings>;
     const storedColors = (saved.categoryColors ?? {}) as unknown as Record<string, unknown>;
@@ -25,6 +25,7 @@ export default class TrueScaleTimelinePlugin extends Plugin {
       : { Main: storedColors as Record<string, string> };
     this.settings = {
       categoryColors,
+      hiddenCategories: { ...(saved.hiddenCategories ?? {}) },
       savedViews: [...(saved.savedViews ?? [])],
       activeTimeline: saved.activeTimeline || 'Main',
     };
@@ -74,6 +75,18 @@ export default class TrueScaleTimelinePlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
+  isCategoryHidden(timeline: string, category: string): boolean {
+    return this.settings.hiddenCategories[timeline]?.includes(category) ?? false;
+  }
+
+  async setCategoryHidden(timeline: string, category: string, hidden: boolean) {
+    const hiddenCategories = new Set(this.settings.hiddenCategories[timeline] ?? []);
+    if (hidden) hiddenCategories.add(category);
+    else hiddenCategories.delete(category);
+    this.settings.hiddenCategories[timeline] = [...hiddenCategories];
+    await this.saveData(this.settings);
+  }
+
   async addSavedView(name: string, start: number, end: number, timelineGroup: string, pinnedFiles: string[]) {
     this.settings.savedViews.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name, start, end, timelineGroup, pinnedFiles });
     await this.saveData(this.settings);
@@ -106,6 +119,9 @@ class TimelineView extends ItemView {
   timelineMenuButton!: HTMLButtonElement;
   allEvents: TimelineEvent[] = [];
   events: TimelineEvent[] = [];
+  get visibleEvents(): TimelineEvent[] {
+    return this.events.filter((event) => !event.category || !this.plugin.isCategoryHidden(this.activeTimeline, event.category));
+  }
   activeTimeline = 'Main';
   start = -14_000_000_000;
   end = 2030;
@@ -241,7 +257,7 @@ class TimelineView extends ItemView {
     this.timelineMenuButton.setText(`Timeline: ${this.activeTimeline} ▾`);
     this.timelineMenuButton.setAttr('aria-label', `Select timeline. Current timeline: ${this.activeTimeline}`);
     this.events = this.allEvents.filter((event) => event.groups.includes(this.activeTimeline));
-    if (this.selectedEventPath && !this.events.some((event) => event.file.path === this.selectedEventPath)) this.selectedEventPath = null;
+    if (this.selectedEventPath && !this.visibleEvents.some((event) => event.file.path === this.selectedEventPath)) this.selectedEventPath = null;
     this.renderCategoryList();
     this.renderSavedViews();
     if (!this.hasAutoFit && this.events.length) { this.fitAll(); this.hasAutoFit = true; }
@@ -283,6 +299,16 @@ class TimelineView extends ItemView {
     for (const category of categories) {
       const color = this.plugin.getCategoryColor(this.activeTimeline, category);
       const row = this.categoryPanel.createDiv({ cls: 'tst-category-row' });
+      const toggle = row.createEl('input', { cls: 'tst-category-toggle', attr: { type: 'checkbox', 'aria-label': `Show events in ${category}` } });
+      toggle.checked = !this.plugin.isCategoryHidden(this.activeTimeline, category);
+      toggle.onchange = () => {
+        const hidden = !toggle.checked;
+        void this.plugin.setCategoryHidden(this.activeTimeline, category, hidden).then(() => {
+          if (hidden && this.events.find((event) => event.file.path === this.selectedEventPath)?.category === category) this.selectedEventPath = null;
+          if (this.searchInput.value.trim()) this.updateSearch(false);
+          else this.render();
+        });
+      };
       row.createEl('strong', { cls: 'tst-category-name', text: category });
       const presets = row.createDiv({ cls: 'tst-category-presets' });
       for (const preset of CATEGORY_PRESETS) {
@@ -347,8 +373,9 @@ class TimelineView extends ItemView {
   }
 
   fitAll() {
-    if (!this.events.length) { this.start = -14_000_000_000; this.end = 2030; }
-    else { const lo = Math.min(...this.events.map((e) => e.year)); const hi = Math.max(...this.events.map((e) => e.endYear)); const span = Math.max(1, hi - lo); this.start = lo - span * .08; this.end = hi + span * .08; }
+    const events = this.visibleEvents;
+    if (!events.length) { this.start = -14_000_000_000; this.end = 2030; }
+    else { const lo = Math.min(...events.map((e) => e.year)); const hi = Math.max(...events.map((e) => e.endYear)); const span = Math.max(1, hi - lo); this.start = lo - span * .08; this.end = hi + span * .08; }
     this.render();
   }
   goPresent() { const span = this.end - this.start; this.end = 2030 + span * .015; this.start = this.end - span; this.render(); }
@@ -372,7 +399,7 @@ class TimelineView extends ItemView {
     ctx.strokeStyle = muted; ctx.globalAlpha = .55; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(w, mid); ctx.stroke(); ctx.globalAlpha = 1;
     this.drawTicks(ctx, w, mid, muted);
     this.labels.empty(); this.points = [];
-    const visible = this.events.filter((e) => e.endYear >= this.start && e.year <= this.end);
+    const visible = this.visibleEvents.filter((e) => e.endYear >= this.start && e.year <= this.end);
     const xpoints: TimelinePosition[] = visible.map((event) => ({ event, x: xOf((event.year + event.endYear) / 2) }));
     // Draw interval events as a bounded band on the true time axis; exact-date events stay point markers.
     for (const event of visible) {
@@ -414,6 +441,7 @@ class TimelineView extends ItemView {
     }
     this.axisLabel.setText(`${formatYear(this.start)}  —  ${formatYear(this.end)}  ·  ${visible.length} event${visible.length === 1 ? '' : 's'} in view`);
     if (!this.events.length) this.axisLabel.setText('No events yet. Add timeline properties to notes, then choose Fit all.');
+    else if (!this.visibleEvents.length) this.axisLabel.setText('All categorized events are hidden. Turn on a category to show events.');
   }
 
   drawTicks(ctx: CanvasRenderingContext2D, w: number, mid: number, color: string) {
@@ -463,12 +491,14 @@ class TimelineView extends ItemView {
     else this.plugin.app.workspace.getLeaf(false).openFile(nearest.event.file);
   }
 
-  updateSearch() {
+  updateSearch(focusFirst = true) {
     const query = this.searchInput.value.trim().toLocaleLowerCase();
-    this.searchResults = query ? this.events.filter((event) => `${event.title}\n${event.description}`.toLocaleLowerCase().includes(query)) : [];
-    this.searchIndex = this.searchResults.length ? 0 : -1;
-    this.resultStatus.setText(query ? `${this.searchResults.length ? 1 : 0}/${this.searchResults.length}` : '');
-    if (this.searchIndex >= 0) this.focusEvent(this.searchResults[0]);
+    const selectedPath = this.searchResults[this.searchIndex]?.file.path;
+    this.searchResults = query ? this.visibleEvents.filter((event) => `${event.title}\n${event.description}`.toLocaleLowerCase().includes(query)) : [];
+    this.searchIndex = selectedPath ? this.searchResults.findIndex((event) => event.file.path === selectedPath) : -1;
+    if (focusFirst && this.searchIndex < 0 && this.searchResults.length) this.searchIndex = 0;
+    this.resultStatus.setText(query ? `${this.searchIndex >= 0 ? this.searchIndex + 1 : 0}/${this.searchResults.length}` : '');
+    if (focusFirst && this.searchIndex >= 0) this.focusEvent(this.searchResults[this.searchIndex]);
     else this.render();
   }
   stepSearch(direction: number) {
@@ -513,23 +543,24 @@ class TimelineView extends ItemView {
   }
 
   moveSelection(direction: -1 | 1) {
-    if (!this.events.length) return;
-    const index = this.events.findIndex((event) => event.file.path === this.selectedEventPath);
+    const events = this.visibleEvents;
+    if (!events.length) return;
+    const index = events.findIndex((event) => event.file.path === this.selectedEventPath);
     let next: number;
-    if (index >= 0) next = (index + direction + this.events.length) % this.events.length;
+    if (index >= 0) next = (index + direction + events.length) % events.length;
     else {
       const center = (this.start + this.end) / 2;
       let found = -1;
-      if (direction > 0) found = this.events.findIndex((event) => (event.year + event.endYear) / 2 >= center);
+      if (direction > 0) found = events.findIndex((event) => (event.year + event.endYear) / 2 >= center);
       else {
-        for (let i = this.events.length - 1; i >= 0; i--) {
-          const event = this.events[i];
+        for (let i = events.length - 1; i >= 0; i--) {
+          const event = events[i];
           if ((event.year + event.endYear) / 2 <= center) { found = i; break; }
         }
       }
-      next = found >= 0 ? found : direction > 0 ? 0 : this.events.length - 1;
+      next = found >= 0 ? found : direction > 0 ? 0 : events.length - 1;
     }
-    const event = this.events[next]; this.selectedEventPath = event.file.path;
+    const event = events[next]; this.selectedEventPath = event.file.path;
     const year = (event.year + event.endYear) / 2;
     if (year < this.start || year > this.end) {
       const span = this.end - this.start; this.start = year - span / 2; this.end = year + span / 2;
@@ -539,12 +570,12 @@ class TimelineView extends ItemView {
 
   openSelectedEvent() {
     if (!this.selectedEventPath) this.moveSelection(1);
-    const event = this.events.find((item) => item.file.path === this.selectedEventPath);
+    const event = this.visibleEvents.find((item) => item.file.path === this.selectedEventPath);
     if (event) void this.plugin.app.workspace.getLeaf('tab').openFile(event.file);
   }
 
   zoomAtSelection(zoomIn: boolean) {
-    const event = this.events.find((item) => item.file.path === this.selectedEventPath);
+    const event = this.visibleEvents.find((item) => item.file.path === this.selectedEventPath);
     const x = event ? ((event.year + event.endYear) / 2 - this.start) / (this.end - this.start) * this.canvas.clientWidth : this.canvas.clientWidth / 2;
     this.zoom(zoomIn ? -450 : 450, x);
   }
