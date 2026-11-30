@@ -1,8 +1,8 @@
 {
   "id": "true-scale-timeline",
   "name": "True Scale Timeline",
-  "version": "0.1.0",
-  "minAppVersion": "1.5.0",
+  "version": "0.1.1",
+  "minAppVersion": "1.7.2",
   "description": "Explore note-linked events on a continuous, true-scale timeline.",
   "author": "deno-jpg",
   "isDesktopOnly": false
