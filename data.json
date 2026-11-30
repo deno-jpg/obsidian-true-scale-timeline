@@ -1,0 +1,13 @@
+{
+  "categoryColors": {
+    "Main": {
+      "People": "#4e8ed9",
+      "Deaths": "#e45756"
+    },
+    "test": {
+      "People": "#4e8ed9"
+    }
+  },
+  "savedViews": [],
+  "activeTimeline": "Main"
+}

@@ -1,0 +1,13 @@
+{
+  "name": "true-scale-timeline",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "dev": "node esbuild.config.mjs", "build": "node esbuild.config.mjs production" },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "builtin-modules": "^3.3.0",
+    "obsidian": "latest",
+    "esbuild": "^0.20.0",
+    "typescript": "^5.3.3"
+  }
+}

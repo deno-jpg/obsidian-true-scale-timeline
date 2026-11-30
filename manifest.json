@@ -1,0 +1,9 @@
+{
+  "id": "true-scale-timeline",
+  "name": "True Scale Timeline",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Explore note-linked events on a continuous, true-scale timeline.",
+  "author": "Local development",
+  "isDesktopOnly": false
+}
