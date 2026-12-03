@@ -2,6 +2,8 @@
 
 True Scale Timeline turns notes in your Obsidian vault into events on one continuous, linear time axis. The distance between events represents elapsed time: zooming out can place ancient history and the present in the same view while keeping their true relative spacing.
 
+![True Scale Timeline window](img1.png)
+
 ## Features
 
 - **True-scale navigation:** scroll vertically over the timeline to zoom around the pointer; use horizontal touchpad scrolling or drag to pan. On touchscreens, drag with one finger to pan and pinch with two fingers to zoom. Shift+scroll also pans horizontally.
