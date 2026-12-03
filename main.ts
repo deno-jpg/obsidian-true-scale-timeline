@@ -10,7 +10,7 @@ const CATEGORY_PRESETS = [
 ];
 type TimelinePluginSettings = { categoryColors: Record<string, Record<string, string>>; hiddenCategories: Record<string, string[]>; savedViews: SavedTimelineView[]; activeTimeline: string };
 type SavedTimelineView = { id: string; name: string; start: number; end: number; timelineGroup?: string; pinnedFiles?: string[] };
-type TimelineEvent = { file: TFile; year: number; endYear: number; title: string; pinned: boolean; description: string; imageUrl: string; category: string; groups: string[] };
+type TimelineEvent = { file: TFile; year: number; endYear: number; title: string; pinned: boolean; description: string; imageUrl: string; imagePosition: string; category: string; groups: string[] };
 type TimelinePosition = { event: TimelineEvent; x: number };
 type Point = { event: TimelineEvent; x: number; members: TimelineEvent[] };
 type Frontmatter = Record<string, unknown>;
@@ -21,28 +21,91 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readStringRecord(value: unknown): Record<string, string> {
   if (!isRecord(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  const result: Record<string, string> = {};
+  for (const key of Object.keys(value)) {
+    const entry: unknown = value[key];
+    if (typeof entry === 'string') result[key] = entry;
+  }
+  return result;
 }
 
 function readStringArrayRecord(value: unknown): Record<string, string[]> {
   if (!isRecord(value)) return {};
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, Array.isArray(entry) ? entry.filter((item): item is string => typeof item === 'string') : []]));
+  const result: Record<string, string[]> = {};
+  for (const key of Object.keys(value)) {
+    const entry: unknown = value[key];
+    if (!Array.isArray(entry)) continue;
+    const items: unknown[] = entry as unknown[];
+    result[key] = items.filter((item: unknown): item is string => typeof item === 'string');
+  }
+  return result;
 }
 
 function readSavedViews(value: unknown): SavedTimelineView[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((entry): entry is SavedTimelineView => isRecord(entry)
-    && typeof entry.id === 'string' && typeof entry.name === 'string'
-    && typeof entry.start === 'number' && typeof entry.end === 'number')
-    .map((entry) => ({
-      id: entry.id, name: entry.name, start: entry.start, end: entry.end,
-      ...(typeof entry.timelineGroup === 'string' ? { timelineGroup: entry.timelineGroup } : {}),
-      ...(Array.isArray(entry.pinnedFiles) ? { pinnedFiles: entry.pinnedFiles.filter((path): path is string => typeof path === 'string') } : {}),
-    }));
+  const entries: unknown[] = value as unknown[];
+  const views: SavedTimelineView[] = [];
+  for (const entry of entries) {
+    if (!isRecord(entry)
+      || typeof entry.id !== 'string' || typeof entry.name !== 'string'
+      || typeof entry.start !== 'number' || typeof entry.end !== 'number') continue;
+    const view: SavedTimelineView = {
+      id: entry.id,
+      name: entry.name,
+      start: entry.start,
+      end: entry.end,
+    };
+    if (typeof entry.timelineGroup === 'string') view.timelineGroup = entry.timelineGroup;
+    if (Array.isArray(entry.pinnedFiles)) {
+      const paths: unknown[] = entry.pinnedFiles as unknown[];
+      view.pinnedFiles = paths.filter((path: unknown): path is string => typeof path === 'string');
+    }
+    views.push(view);
+  }
+  return views;
 }
 
+const TIMELINE_PROPERTY_KEYS: Record<string, string> = {
+  year: 'timeline-year',
+  endYear: 'timeline-end-year',
+  title: 'timeline-title',
+  pinned: 'timeline-pinned',
+  description: 'timeline-description',
+  imageUrl: 'timeline-image',
+  imagePosition: 'timeline-image-position',
+  category: 'timeline-category',
+  groups: 'timeline-groups',
+};
+
 function getTimelineFrontmatter(frontmatter: Frontmatter): Frontmatter {
-  return isRecord(frontmatter.timeline) ? frontmatter.timeline : {};
+  const legacy = isRecord(frontmatter.timeline) ? frontmatter.timeline : {};
+  const timeline: Frontmatter = { ...legacy };
+  for (const field of Object.keys(TIMELINE_PROPERTY_KEYS)) {
+    const property = TIMELINE_PROPERTY_KEYS[field];
+    if (property && Object.prototype.hasOwnProperty.call(frontmatter, property)) timeline[field] = frontmatter[property];
+  }
+  if (!Object.prototype.hasOwnProperty.call(timeline, 'imageUrl') && Object.prototype.hasOwnProperty.call(legacy, 'image')) {
+    timeline.imageUrl = legacy.image;
+  }
+  return timeline;
+}
+
+function parseImagePosition(value: unknown): string {
+  if (typeof value !== 'string') return '50% 50%';
+  const match = value.trim().match(/^(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%$/);
+  if (!match) return '50% 50%';
+  const x = Math.min(100, Math.max(0, Number(match[1])));
+  const y = Math.min(100, Math.max(0, Number(match[2])));
+  return `${x}% ${y}%`;
+}
+
+function writeTimelineFrontmatter(frontmatter: Frontmatter, updates: Frontmatter): void {
+  const timeline = { ...getTimelineFrontmatter(frontmatter), ...updates };
+  for (const field of Object.keys(TIMELINE_PROPERTY_KEYS)) {
+    const property = TIMELINE_PROPERTY_KEYS[field];
+    if (property && Object.prototype.hasOwnProperty.call(timeline, field)) frontmatter[property] = timeline[field];
+  }
+  delete frontmatter.timeline;
 }
 
 export default class TrueScaleTimelinePlugin extends Plugin {
@@ -52,9 +115,12 @@ export default class TrueScaleTimelinePlugin extends Plugin {
     const saved = isRecord(loadedData) ? loadedData : {};
     const storedColors = isRecord(saved.categoryColors) ? saved.categoryColors : {};
     const alreadyScoped = Object.values(storedColors).every(isRecord);
-    const categoryColors = alreadyScoped
-      ? Object.fromEntries(Object.entries(storedColors).map(([timeline, colors]) => [timeline, readStringRecord(colors)]))
-      : { Main: readStringRecord(storedColors) };
+    const categoryColors: Record<string, Record<string, string>> = {};
+    if (alreadyScoped) {
+      for (const timeline of Object.keys(storedColors)) categoryColors[timeline] = readStringRecord(storedColors[timeline]);
+    } else {
+      categoryColors.Main = readStringRecord(storedColors);
+    }
     this.settings = {
       categoryColors,
       hiddenCategories: readStringArrayRecord(saved.hiddenCategories),
@@ -63,6 +129,7 @@ export default class TrueScaleTimelinePlugin extends Plugin {
     };
     this.registerView(VIEW_TYPE, (leaf) => new TimelineView(leaf, this));
     this.addRibbonIcon('clock-3', 'Open true scale timeline', () => this.activateView());
+    this.registerHoverLinkSource('true-scale-timeline', { display: 'True Scale Timeline', defaultMod: true });
     this.addCommand({ id: 'open', name: 'Open timeline', callback: () => { void this.activateView(); } });
     this.addCommand({ id: 'add-current-note', name: 'Add current note to timeline', callback: () => { void this.addCurrentNote(); } });
   }
@@ -133,9 +200,10 @@ export default class TrueScaleTimelinePlugin extends Plugin {
     if (!file) { new Notice('Open a note first.'); return; }
     const year = new Date().getFullYear();
     await this.app.fileManager.processFrontMatter(file, (fm) => {
-      const frontmatter = fm as Frontmatter;
+      const frontmatter: unknown = fm;
+      if (!isRecord(frontmatter)) return;
       const entry = getTimelineFrontmatter(frontmatter);
-      frontmatter.timeline = { ...entry, year: entry.year ?? year, title: entry.title ?? file.basename };
+      writeTimelineFrontmatter(frontmatter, { year: entry.year ?? year, title: entry.title ?? file.basename });
     });
     new Notice(`Added “${file.basename}” to the timeline at ${year}.`);
     await this.activateView();
@@ -175,6 +243,7 @@ class TimelineView extends ItemView {
   touchGestureMoved = false;
   touchStartOnCanvas = false;
   suppressTouchClickUntil = 0;
+  lastPreviewPath: string | null = null;
   constructor(leaf: WorkspaceLeaf, plugin: TrueScaleTimelinePlugin) { super(leaf); this.plugin = plugin; }
   getViewType() { return VIEW_TYPE; }
   getDisplayText() { return 'True Scale Timeline'; }
@@ -242,6 +311,7 @@ class TimelineView extends ItemView {
     });
     stage.addEventListener('pointermove', (ev) => {
       if (ev.pointerType === 'touch' && this.touchPointers.has(ev.pointerId)) { this.moveTouchGesture(ev); return; }
+      if (!this.drag && ev.pointerType !== 'touch') this.previewEventAtPointer(ev);
       if (this.drag) {
         const span = this.drag.end - this.drag.start;
         const shift = (ev.clientX - this.drag.x) / this.canvas.clientWidth * span;
@@ -255,6 +325,7 @@ class TimelineView extends ItemView {
       this.drag = null;
     });
     stage.addEventListener('pointercancel', (ev) => { if (ev.pointerType === 'touch') this.endTouchGesture(ev, true); this.drag = null; });
+    stage.addEventListener('pointerleave', () => { this.lastPreviewPath = null; });
     this.canvas.addEventListener('contextmenu', (ev) => {
       const rect = this.canvas.getBoundingClientRect(); const x = ev.clientX - rect.left;
       const nearest = this.points.reduce<Point | null>((best, p) => !best || Math.abs(p.x - x) < Math.abs(best.x - x) ? p : best, null);
@@ -274,8 +345,9 @@ class TimelineView extends ItemView {
     const events: TimelineEvent[] = [];
     for (const file of this.plugin.app.vault.getMarkdownFiles()) {
       const cachedFrontmatter: unknown = this.plugin.app.metadataCache.getFileCache(file)?.frontmatter;
-      if (!isRecord(cachedFrontmatter) || !isRecord(cachedFrontmatter.timeline)) continue;
-      const raw = cachedFrontmatter.timeline;
+      if (!isRecord(cachedFrontmatter)) continue;
+      const raw = getTimelineFrontmatter(cachedFrontmatter);
+      if (!Object.prototype.hasOwnProperty.call(raw, 'year') && !Object.prototype.hasOwnProperty.call(raw, 'date')) continue;
       const year = Number(raw.year ?? raw.date);
       if (!Number.isFinite(year)) continue;
       const endYear = Number(raw.endYear ?? year);
@@ -283,7 +355,7 @@ class TimelineView extends ItemView {
       const groupValues: unknown[] = Array.isArray(rawGroups) ? rawGroups as unknown[] : [rawGroups];
       const groups = groupValues.map((group: unknown) => String(group).trim()).filter(Boolean);
       const eventGroups = [...new Set(groups.length ? groups : ['Main'])];
-      events.push({ file, year, endYear: Number.isFinite(endYear) ? Math.max(year, endYear) : year, title: String(raw.title ?? file.basename), pinned: raw.pinned === true || String(raw.pinned).toLowerCase() === 'true', description: String(raw.description ?? ''), imageUrl: String(raw.imageUrl ?? raw.image ?? ''), category: String(raw.category ?? '').trim(), groups: eventGroups });
+      events.push({ file, year, endYear: Number.isFinite(endYear) ? Math.max(year, endYear) : year, title: String(raw.title ?? file.basename), pinned: raw.pinned === true || String(raw.pinned).toLowerCase() === 'true', description: String(raw.description ?? ''), imageUrl: String(raw.imageUrl ?? raw.image ?? ''), imagePosition: parseImagePosition(raw.imagePosition), category: String(raw.category ?? '').trim(), groups: eventGroups });
     }
     this.allEvents = events.sort((a, b) => a.year - b.year);
     const timelineNames = [...new Set(['Main', ...this.allEvents.flatMap((event) => event.groups)])].sort((a, b) => a === 'Main' ? -1 : b === 'Main' ? 1 : a.localeCompare(b));
@@ -397,9 +469,9 @@ class TimelineView extends ItemView {
       const pinned = new Set(view.pinnedFiles);
       const updates = this.events.filter((event) => event.pinned !== pinned.has(event.file.path));
       await Promise.all(updates.map((event) => this.plugin.app.fileManager.processFrontMatter(event.file, (fm) => {
-        const frontmatter = fm as Frontmatter;
-        const timeline = getTimelineFrontmatter(frontmatter);
-        frontmatter.timeline = { ...timeline, pinned: pinned.has(event.file.path) };
+        const frontmatter: unknown = fm;
+        if (!isRecord(frontmatter)) return;
+        writeTimelineFrontmatter(frontmatter, { pinned: pinned.has(event.file.path) });
       })));
     }
     this.start = view.start; this.end = view.end; this.savedViewsPanel.hidden = true;
@@ -507,7 +579,12 @@ class TimelineView extends ItemView {
     card.style.bottom = `${Math.max(0, this.canvas.clientHeight - (mid - 22)) + stackOffset}px`;
     if (event.category) card.style.borderColor = this.plugin.getCategoryColor(this.activeTimeline, event.category);
     card.setAttr('role', 'button'); card.setAttr('tabindex', '0'); card.setAttr('aria-label', `Open note ${event.title}`);
-    if (event.imageUrl) { const image = card.createEl('img', { cls: 'tst-card-image', attr: { src: event.imageUrl, alt: '' } }); image.onerror = () => image.remove(); }
+    const imageSource = this.resolveImageSource(event);
+    if (imageSource) {
+      const image = card.createEl('img', { cls: 'tst-card-image', attr: { src: imageSource, alt: '' } });
+      image.style.objectPosition = event.imagePosition;
+      image.onerror = () => image.remove();
+    }
     card.createEl('strong', { text: event.title });
     card.createEl('div', { cls: 'tst-date', text: formatYear(event.year) + (event.endYear !== event.year ? ` – ${formatYear(event.endYear)}` : '') });
     if (event.description) card.createEl('div', { cls: 'tst-description', text: event.description });
@@ -515,10 +592,49 @@ class TimelineView extends ItemView {
       if (Date.now() < this.suppressTouchClickUntil) { ev?.preventDefault(); ev?.stopPropagation(); return; }
       void this.plugin.app.workspace.getLeaf('tab').openFile(event.file);
     };
+    card.addEventListener('mouseenter', (ev) => this.requestNotePreview(event, card, ev));
+    card.addEventListener('mouseleave', () => { if (this.lastPreviewPath === event.file.path) this.lastPreviewPath = null; });
     card.onclick = open; card.onkeydown = (ev) => { if (ev.target === card && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); open(); } };
     card.oncontextmenu = (ev) => { ev.preventDefault(); ev.stopPropagation(); this.showEventMenu(event, ev); };
     return card;
   }
+  private previewEventAtPointer(ev: PointerEvent): void {
+    if (!ev.metaKey && !ev.ctrlKey) { this.lastPreviewPath = null; return; }
+    const rect = this.canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const nearest = this.points.reduce<Point | null>((best, point) =>
+      !best || Math.abs(point.x - x) < Math.abs(best.x - x) ? point : best, null);
+    if (!nearest || Math.abs(nearest.x - x) > 18) { this.lastPreviewPath = null; return; }
+    this.requestNotePreview(nearest.event, this.canvas, ev);
+  }
+
+  private requestNotePreview(event: TimelineEvent, targetEl: HTMLElement, ev: MouseEvent): void {
+    if (!ev.metaKey && !ev.ctrlKey) { this.lastPreviewPath = null; return; }
+    if (this.lastPreviewPath === event.file.path) return;
+    this.lastPreviewPath = event.file.path;
+    this.app.workspace.trigger('hover-link', {
+      event: ev,
+      source: 'true-scale-timeline',
+      hoverParent: this.leaf,
+      targetEl,
+      linktext: event.file.path,
+      sourcePath: event.file.path,
+    });
+  }
+
+  private resolveImageSource(event: TimelineEvent): string {
+    let source = event.imageUrl.trim();
+    if (!source) return '';
+
+    const wikilink = source.match(/^!?\[\[([\s\S]+?)\]\]$/);
+    if (wikilink) source = (wikilink[1] ?? '').split('|', 1)[0].trim();
+    if (/^(https?:|data:image\/)/i.test(source)) return source;
+
+    const linkedFile = this.app.metadataCache.getFirstLinkpathDest(source, event.file.path);
+    const abstractFile = linkedFile ?? this.app.vault.getAbstractFileByPath(source);
+    return abstractFile instanceof TFile ? this.app.vault.getResourcePath(abstractFile) : '';
+  }
+
   selectAt(x: number) {
     const nearest = this.points.reduce<Point | null>((best, p) => !best || Math.abs(p.x - x) < Math.abs(best.x - x) ? p : best, null);
     if (!nearest || Math.abs(nearest.x - x) > 18) return;
@@ -557,9 +673,9 @@ class TimelineView extends ItemView {
   }
   async togglePin(event: TimelineEvent) {
     await this.plugin.app.fileManager.processFrontMatter(event.file, (fm) => {
-      const frontmatter = fm as Frontmatter;
-      const timeline = getTimelineFrontmatter(frontmatter);
-      frontmatter.timeline = { ...timeline, pinned: !event.pinned };
+      const frontmatter: unknown = fm;
+      if (!isRecord(frontmatter)) return;
+      writeTimelineFrontmatter(frontmatter, { pinned: !event.pinned });
     });
     this.refreshEvents();
   }
